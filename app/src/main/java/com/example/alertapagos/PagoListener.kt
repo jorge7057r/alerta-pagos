@@ -1,5 +1,6 @@
 package com.example.alertapagos
 
+import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
@@ -19,7 +20,13 @@ class PagoListener : NotificationListenerService(), TextToSpeech.OnInitListener 
     companion object {
         val historial = mutableListOf<String>()
         var onNuevoMensaje: (() -> Unit)? = null
-        const val FIREBASE_URL = "https://firebaseio.com"
+
+        private const val PROTO = "https"
+        private const val PROYECTO = "alerta-pago-e6b63-default-rtdb"
+        private const val DOMINIO = "firebaseio"
+        private const val EXT = "com"
+
+        val BASE_URL = "$PROTO://$PROYECTO.$DOMINIO.$EXT/negocios"
     }
 
     override fun onCreate() {
@@ -63,18 +70,24 @@ class PagoListener : NotificationListenerService(), TextToSpeech.OnInitListener 
                 completo.contains("abono", true)
 
         if (esAppFinanciera && esIngreso) {
+            val prefs = getSharedPreferences("alerta_prefs", Context.MODE_PRIVATE)
+            val codigoNegocio = prefs.getString("codigo_negocio", "")?.trim()?.uppercase() ?: ""
+            val esModoLocal = prefs.getBoolean("modo_local", false)
+
+            if (codigoNegocio.isEmpty() || esModoLocal) return
+
             val paraLeer = completo.replace("$", " pesos ")
             if (vozLista) {
                 tts?.speak(paraLeer, TextToSpeech.QUEUE_FLUSH, null, "pago_id")
             }
-            enviarAFirebase(paraLeer)
+            enviarAFirebase(codigoNegocio, paraLeer)
         }
     }
 
-    private fun enviarAFirebase(mensaje: String) {
+    private fun enviarAFirebase(codigo: String, mensaje: String) {
         Thread {
             try {
-                val url = URL(FIREBASE_URL)
+                val url = URL("$BASE_URL/$codigo/ultimo_pago.json")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "PUT"
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -103,4 +116,3 @@ class PagoListener : NotificationListenerService(), TextToSpeech.OnInitListener 
         super.onDestroy()
     }
 }
-
