@@ -3,6 +3,10 @@ package com.example.alertapagos
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -15,6 +19,7 @@ class PagoListener : NotificationListenerService(), TextToSpeech.OnInitListener 
     companion object {
         val historial = mutableListOf<String>()
         var onNuevoMensaje: (() -> Unit)? = null
+        const val FIREBASE_URL = "https://firebaseio.com"
     }
 
     override fun onCreate() {
@@ -57,10 +62,39 @@ class PagoListener : NotificationListenerService(), TextToSpeech.OnInitListener 
                 completo.contains("transferencia", true) ||
                 completo.contains("abono", true)
 
-        if (esAppFinanciera && esIngreso && vozLista) {
+        if (esAppFinanciera && esIngreso) {
             val paraLeer = completo.replace("$", " pesos ")
-            tts?.speak(paraLeer, TextToSpeech.QUEUE_FLUSH, null, "pago_id")
+            if (vozLista) {
+                tts?.speak(paraLeer, TextToSpeech.QUEUE_FLUSH, null, "pago_id")
+            }
+            enviarAFirebase(paraLeer)
         }
+    }
+
+    private fun enviarAFirebase(mensaje: String) {
+        Thread {
+            try {
+                val url = URL(FIREBASE_URL)
+                val conn = url.openConnection() as HttpURLConnection
+                conn.requestMethod = "PUT"
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                conn.doOutput = true
+
+                val json = JSONObject().apply {
+                    put("id", System.currentTimeMillis().toString())
+                    put("mensaje", mensaje)
+                }
+
+                OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                    it.write(json.toString())
+                    it.flush()
+                }
+                conn.responseCode
+                conn.disconnect()
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }.start()
     }
 
     override fun onDestroy() {
