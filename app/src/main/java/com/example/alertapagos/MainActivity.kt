@@ -7,12 +7,15 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.text.InputType
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -26,6 +29,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var ttsPrueba: TextToSpeech? = null
     private lateinit var tvLog: TextView
     private lateinit var switchLocal: Switch
+    private lateinit var etCodigo: EditText
     private val handler = Handler(Looper.getMainLooper())
     private var ultimoIdLeido = ""
     private var primeraCarga = true
@@ -46,21 +50,40 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         val prefs = getSharedPreferences("alerta_prefs", Context.MODE_PRIVATE)
         val esLocalGuardado = prefs.getBoolean("modo_local", false)
+        val codigoGuardado = prefs.getString("codigo_negocio", "") ?: ""
         ultimoIdLeido = prefs.getString("ultimo_id", "") ?: ""
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 80, 50, 50)
+            setPadding(50, 70, 50, 50)
         }
 
         val titulo = TextView(this).apply {
-            text = "Alerta de Pagos v1.2"
+            text = "Alerta de Pagos Pro v2.0"
             textSize = 22f
-            setPadding(0, 0, 0, 20)
+            setPadding(0, 0, 0, 15)
+        }
+
+        etCodigo = EditText(this).apply {
+            hint = "Código del Negocio (Ej: TIENDA01)"
+            setText(codigoGuardado)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        }
+
+        val botonGuardarCodigo = Button(this).apply {
+            text = "Guardar Código de Negocio"
+            setOnClickListener {
+                val limpio = etCodigo.text.toString().trim().uppercase()
+                prefs.edit().putString("codigo_negocio", limpio).apply()
+                etCodigo.setText(limpio)
+                primeraCarga = true
+                Toast.makeText(this@MainActivity, "Negocio vinculado: $limpio", Toast.LENGTH_SHORT).show()
+                agregarAlHistorial("[Sistema] Negocio configurado: $limpio")
+            }
         }
 
         val botonPermiso = Button(this).apply {
-            text = "1. Activar Permiso de Notificaciones (Solo Jefe)"
+            text = "1. Permiso Notificaciones (Solo Celular Dueño)"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }
@@ -74,15 +97,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         switchLocal = Switch(this).apply {
-            text = "3. Modo Local (Recibir alertas de Nequi a distancia)"
+            text = "3. Modo Local (Solo Celular del Punto)"
             textSize = 16f
             isChecked = esLocalGuardado
-            setPadding(0, 30, 0, 20)
+            setPadding(0, 20, 0, 15)
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean("modo_local", isChecked).apply()
                 primeraCarga = true
                 if (isChecked) {
-                    agregarAlHistorial("[Sistema] Modo Local ACTIVADO. Esperando pagos a distancia...")
+                    agregarAlHistorial("[Sistema] Modo Local ACTIVADO.")
                 } else {
                     agregarAlHistorial("[Sistema] Modo Local DESACTIVADO.")
                 }
@@ -96,7 +119,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         tvLog = TextView(this).apply {
-            text = "Esperando notificaciones o pagos remotos..."
+            text = "Ingresa el código del negocio para comenzar..."
             textSize = 13f
         }
 
@@ -105,6 +128,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         layout.addView(titulo)
+        layout.addView(etCodigo)
+        layout.addView(botonGuardarCodigo)
         layout.addView(botonPermiso)
         layout.addView(botonVoz)
         layout.addView(switchLocal)
@@ -120,9 +145,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun revisarFirebase() {
+        val prefs = getSharedPreferences("alerta_prefs", Context.MODE_PRIVATE)
+        val codigo = prefs.getString("codigo_negocio", "")?.trim()?.uppercase() ?: ""
+        if (codigo.isEmpty()) return
+
         Thread {
             try {
-                val url = URL(PagoListener.FIREBASE_URL)
+                val url = URL("${PagoListener.BASE_URL}/$codigo.json")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 2500
@@ -131,19 +160,31 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (conn.responseCode == 200) {
                     val respuesta = conn.inputStream.bufferedReader().use { it.readText() }
                     if (respuesta.isNotEmpty() && respuesta != "null") {
-                        val json = JSONObject(respuesta)
-                        val id = json.optString("id", "")
-                        val mensaje = json.optString("mensaje", "")
+                        val root = JSONObject(respuesta)
+                        val activo = root.optBoolean("activo", false)
 
-                        if (id.isNotEmpty() && id != ultimoIdLeido) {
-                            ultimoIdLeido = id
-                            getSharedPreferences("alerta_prefs", Context.MODE_PRIVATE)
-                                .edit().putString("ultimo_id", id).apply()
+                        if (!activo) {
+                            runOnUiThread {
+                                tvLog.text = "Servicio suspendido o código ($codigo) no activado. Contacta al administrador."
+                            }
+                            conn.disconnect()
+                            return@Thread
+                        }
 
-                            if (!primeraCarga && mensaje.isNotEmpty()) {
-                                runOnUiThread {
-                                    agregarAlHistorial("[Pago Remoto] $mensaje")
-                                    ttsPrueba?.speak(mensaje, TextToSpeech.QUEUE_FLUSH, null, "remoto_id")
+                        val pagoObj = root.optJSONObject("ultimo_pago")
+                        if (pagoObj != null) {
+                            val id = pagoObj.optString("id", "")
+                            val mensaje = pagoObj.optString("mensaje", "")
+
+                            if (id.isNotEmpty() && id != ultimoIdLeido) {
+                                ultimoIdLeido = id
+                                prefs.edit().putString("ultimo_id", id).apply()
+
+                                if (!primeraCarga && mensaje.isNotEmpty()) {
+                                    runOnUiThread {
+                                        agregarAlHistorial("[Pago $codigo] $mensaje")
+                                        ttsPrueba?.speak(mensaje, TextToSpeech.QUEUE_FLUSH, null, "remoto_id")
+                                    }
                                 }
                             }
                         }
